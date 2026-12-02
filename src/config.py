@@ -136,12 +136,24 @@ MAX_SHIFT_HOURS = 15
 # ============================================================
 # СЕРИАЛИЗАЦИЯ / СОХРАНЕНИЕ / ЗАГРУЗКА СОСТОЯНИЯ
 # ============================================================
+# src/config.py — заменить _serialize_state()
 def _serialize_state():
     state = {
+        "employees": [],                          # ← массив, как ждёт сервер
         "employee_status": {},
         "employee_history": {},
         "saved_at": datetime.now().isoformat(),
     }
+
+    # Справочник сотрудников — массив объектов с id внутри
+    for emp in EMPLOYEES:
+        state["employees"].append({
+            "id":         int(emp["id"]),
+            "name":       emp.get("name", ""),
+            "first_name": emp.get("first_name", ""),
+            "position":   emp.get("position", ""),
+            # avatar НЕ шлём — сервер его не использует (см. upsertEmployee)
+        })
 
     for emp_id, data in EMPLOYEE_STATUS.items():
         state["employee_status"][str(emp_id)] = {
@@ -149,6 +161,7 @@ def _serialize_state():
             "time": data.get("time"),
             "date": data.get("date"),
             "checkout_time": data.get("checkout_time"),
+            "checkout_date": data.get("checkout_date"),   # ← новое
             "forgot_checkout": data.get("forgot_checkout", False),
         }
 
@@ -213,6 +226,7 @@ def load_state():
                 "time": data.get("time"),
                 "date": data.get("date"),
                 "checkout_time": data.get("checkout_time"),
+                "checkout_date": data.get("checkout_date"),   # ← добавить
                 "forgot_checkout": data.get("forgot_checkout", False),
             }
 
@@ -229,6 +243,7 @@ def load_state():
                 else:
                     EMPLOYEE_STATUS[emp_id]["status"] = "off"
                     EMPLOYEE_STATUS[emp_id]["checkout_time"] = "23:59:59"
+                    EMPLOYEE_STATUS[emp_id]["checkout_date"] = saved_date
                     EMPLOYEE_STATUS[emp_id]["forgot_checkout"] = True
 
         loaded_history = state.get("employee_history", {})
@@ -273,6 +288,7 @@ def auto_close_forgotten_shifts():
                 "time": checkin_dt.strftime("%H:%M:%S"),
                 "date": checkin_dt.strftime("%Y-%m-%d"),
                 "checkout_time": auto_checkout_dt.strftime("%H:%M:%S"),
+                "checkout_date": auto_checkout_dt.strftime("%Y-%m-%d"),
                 "forgot_checkout": True,
             }
 
@@ -309,6 +325,7 @@ def set_employee_status(emp_id, status):
             "time": now.strftime("%H:%M:%S"),
             "date": today,
             "checkout_time": None,
+            "checkout_date": None,           # ← добавить
             "forgot_checkout": False,
         }
         EMPLOYEE_CHECKIN_TIME[emp_id] = now
@@ -332,6 +349,7 @@ def set_employee_status(emp_id, status):
             "time": checkin,
             "date": checkin_date,
             "checkout_time": now.strftime("%H:%M:%S"),
+            "checkout_date": now.strftime("%Y-%m-%d"),   # ← добавить
             "forgot_checkout": False,
         }
         if emp_id in EMPLOYEE_CHECKIN_TIME:
@@ -340,14 +358,13 @@ def set_employee_status(emp_id, status):
 
     save_state()
 
-
 def get_work_time(emp_id):
     if emp_id in EMPLOYEE_CHECKIN_TIME:
         start = EMPLOYEE_CHECKIN_TIME[emp_id]
         now = datetime.now()
-        delta = now - start
-        hours = delta.seconds // 3600
-        minutes = (delta.seconds % 3600) // 60
+        total_sec = int((now - start).total_seconds())   # ← было delta.seconds
+        hours = total_sec // 3600
+        minutes = (total_sec % 3600) // 60
         return f"{hours:02d}:{minutes:02d}"
     return "00:00"
 

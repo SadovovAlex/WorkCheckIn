@@ -1,8 +1,30 @@
 # main.py
+# ⚠️ ВАЖНО: правки в builtins.print должны идти ДО импортов src.*,
+# иначе config.py при импорте напечатает "📂 Состояние..." без времени.
+import builtins
+from datetime import datetime as _dt
+
+_original_print = builtins.print
+
+def _timestamped_print(*args, **kwargs):
+    """Печатает с префиксом [YYYY-MM-DD HH:MM:SS.mmm]."""
+    ts = _dt.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    _original_print(f"[{ts}]", *args, **kwargs)
+
+builtins.print = _timestamped_print
+
+# --- теперь обычные импорты ---
 import tkinter as tk
 from datetime import datetime
 import json
 import os
+
+# Опционально: приглушить WARN от OpenCV (раскомментируйте, если мешает)
+# try:
+#     import cv2
+#     cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
+# except Exception:
+#     pass
 
 from src.config import APP_SETTINGS, EMPLOYEES, CAMERA_SETTINGS, SETTINGS_FILE
 from src.ui_main import MainUI
@@ -51,7 +73,7 @@ class TouchTerminalApp:
         self.update_time()
         self.update_employee_times()
 
-         # ✅ Периодическое обновление погоды
+        # ✅ Периодическое обновление погоды
         self.update_weather()                        # первый вызов сразу
         self.schedule_weather_update()               # ← повтор каждые 15 минут
 
@@ -77,24 +99,11 @@ class TouchTerminalApp:
 
     # ---------- НАСТРОЙКИ ----------
     def load_settings(self):
-        """Загрузка настроек из settings.json (секция app_settings).
-
-        ВАЖНО: settings.json теперь имеет вложенную структуру:
-            {
-              "employees": [...],
-              "parts": [...],
-              "camera_settings": {...},
-              "app_settings": {...},
-              "admin_password": "..."
-            }
-        Нам нужна только секция app_settings.
-        """
+        """Загрузка настроек из settings.json (секция app_settings)."""
         if os.path.exists(SETTINGS_FILE):
             try:
                 with open(SETTINGS_FILE, 'r', encoding='utf-8') as f:
                     loaded = json.load(f)
-
-                # Берём секцию app_settings (а не весь файл целиком!)
                 app_section = loaded.get("app_settings", {})
                 APP_SETTINGS.update(app_section)
             except Exception as e:
@@ -148,14 +157,22 @@ class TouchTerminalApp:
 
     # ---------- РАСПОЗНАВАНИЕ ЛИЦ ----------
     def init_face_recognition(self):
+        """
+        ВАЖНО: callback и root ставим ВСЕГДА (это дёшево и нужно для
+        on_face_recognized, если пользователь включит распознавание на лету).
+        А вот тяжёлую загрузку классификатора/лиц выполняем ТОЛЬКО если
+        face_recognition_enabled == True.
+        """
         face_recognition.root = self.root
         face_recognition.set_callback(self.on_face_recognized)
 
         if self.settings.get('face_recognition_enabled', False):
+            print("🔍 Распознавание лиц включено — загружаем классификатор...")
             face_recognition.set_enabled(True)
-            print("🔍 Распознавание лиц включено")
+            print("🔍 Распознавание лиц готово")
         else:
-            print("🔍 Распознавание лиц отключено в настройках")
+            print("🔍 Распознавание лиц отключено в настройках — "
+                  "классификатор НЕ загружается")
 
     def on_face_recognized(self, employee_name):
         print(f"🔍 РАСПОЗНАН: {employee_name}")
@@ -191,13 +208,12 @@ class TouchTerminalApp:
                 print(f"Ошибка обновления погоды: {e}")
 
     def schedule_weather_update(self):
-        """Планирует обновление погоды каждые 15 минут (900 000 мс)"""
-        WEATHER_UPDATE_INTERVAL_MS = 15 * 60 * 1000   # 15 минут
+        """Планирует обновление погоды каждые 15 минут (900 000 мс)."""
+        WEATHER_UPDATE_INTERVAL_MS = 15 * 60 * 1000
 
         def _do_update():
             try:
                 self.update_weather()
-                # Обновляем глобальный WEATHER в config, чтобы idle-экран тоже видел свежие данные
                 import src.config as _cfg
                 _cfg.WEATHER = _cfg.get_weather()
             except Exception as e:
@@ -205,10 +221,10 @@ class TouchTerminalApp:
             finally:
                 self.root.after(WEATHER_UPDATE_INTERVAL_MS, _do_update)
 
-        self.root.after(WEATHER_UPDATE_INTERVAL_MS, _do_update)  
+        self.root.after(WEATHER_UPDATE_INTERVAL_MS, _do_update)
 
     def _create_news_widget(self, parent):
-        """Блок новостей на экране ожидания"""
+        """Блок новостей на экране ожидания."""
         from src.news import get_news
 
         try:
@@ -232,12 +248,10 @@ class TouchTerminalApp:
         )
         title.pack(anchor='w', pady=(0, 8))
 
-        # Показываем первые 3 новости
         for item in news[:3]:
             row = tk.Frame(frame, bg='#1a1a3e', padx=10, pady=8)
             row.pack(fill='x', pady=3)
 
-            # Картинка (если есть локально)
             local_img = item.get("local_image")
             if local_img and os.path.exists(local_img):
                 try:
@@ -246,12 +260,11 @@ class TouchTerminalApp:
                     img.thumbnail((80, 80))
                     photo = ImageTk.PhotoImage(img)
                     lbl = tk.Label(row, image=photo, bg='#1a1a3e')
-                    lbl.image = photo  # ← сохранить ссылку!
+                    lbl.image = photo
                     lbl.pack(side='left', padx=(0, 10))
                 except Exception:
                     pass
 
-            # Текст новости
             text_frame = tk.Frame(row, bg='#1a1a3e')
             text_frame.pack(side='left', fill='x', expand=True)
 
@@ -278,7 +291,7 @@ class TouchTerminalApp:
             src.pack(anchor='w')
 
     def schedule_news_update(self):
-        NEWS_UPDATE_INTERVAL_MS = 30 * 60 * 1000  # 30 минут
+        NEWS_UPDATE_INTERVAL_MS = 30 * 60 * 1000
 
         def _do_update():
             try:
@@ -310,7 +323,7 @@ class TouchTerminalApp:
 
         try:
             self.root.after(10000, self.update_employee_times)
-        except:
+        except Exception:
             pass
 
     def protect_from_minimize(self):
@@ -374,7 +387,6 @@ class TouchTerminalApp:
         )
         weather_label.pack(pady=10)
 
-         # ✅ Новости
         self._create_news_widget(self.idle_frame)
 
         hint = tk.Label(
@@ -395,7 +407,7 @@ class TouchTerminalApp:
             try:
                 self.idle_time_label.config(text=current)
                 self.idle_date_label.config(text=date)
-            except:
+            except Exception:
                 pass
             self.root.after(1000, self.update_idle_time)
 

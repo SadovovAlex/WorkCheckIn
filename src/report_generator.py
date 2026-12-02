@@ -4,7 +4,7 @@ import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.mime.image import MIMEImage
-from datetime import datetime
+from datetime import datetime, timedelta
 from src.config import EMPLOYEES, get_employee_status, get_work_time, APP_SETTINGS
 import json
 import glob
@@ -15,6 +15,99 @@ SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")
 PHOTOS_DIR = os.path.join(BASE_DIR, "photos")
 
 
+# ---------------------------------------------------------------------------
+# Утилиты
+# ---------------------------------------------------------------------------
+
+def _fix_mojibake(s: str) -> str:
+    """Чиним 'РђРЅРґСЂРѕРЅРЅРёРєРѕРІ' -> 'Андронников' (UTF-8, прочитанный как CP1251)."""
+    if not s:
+        return s
+    # Признак mojibake: строка начинается с 'Р' или 'С' и содержит типичные
+    # для cp1251-как-utf8 пары. Пробуем обратное преобразование.
+    try:
+        if s.startswith(('Р', 'С')) and len(s) >= 3:
+            fixed = s.encode('cp1251').decode('utf-8')
+            # Если получилась осмысленная кириллица — берём
+            if any('\u0400' <= ch <= '\u04FF' for ch in fixed):
+                return fixed
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        pass
+    return s
+
+
+def parse_photo_time(raw: str) -> str:
+    """
+    '225717' -> '22:57:17'
+    '62553'  -> '06:25:53'   (zfill до 6)
+    '084228' -> '08:42:28'
+    """
+    if not raw:
+        return ""
+    digits = ''.join(ch for ch in raw if ch.isdigit())
+    if not digits:
+        return raw
+    digits = digits.zfill(6)
+    if len(digits) >= 6:
+        return f"{digits[0:2]}:{digits[2:4]}:{digits[4:6]}"
+    return raw
+
+
+def _parse_hhmmss(t: str):
+    """'22:57:17' -> (h, m, s) или None."""
+    if not t or ':' not in t:
+        return None
+    parts = t.split(':')
+    try:
+        h = int(parts[0])
+        m = int(parts[1]) if len(parts) > 1 else 0
+        s = int(parts[2]) if len(parts) > 2 else 0
+        if not (0 <= h < 24 and 0 <= m < 60 and 0 <= s < 60):
+            return None
+        return h, m, s
+    except (ValueError, TypeError):
+        return None
+
+
+def calc_work_duration(checkin: str, checkout: str, ref_date: str):
+    """
+    Считает рабочее время между checkin и checkout.
+    Поддерживает ночную смену (checkout < checkin => +1 сутки).
+    Возвращает строку 'Xч Yм' или None.
+    """
+    ci = _parse_hhmmss(checkin) if checkin else None
+    co = _parse_hhmmss(checkout) if checkout else None
+    if not ci:
+        return None
+
+    try:
+        base = datetime.strptime(ref_date, "%Y-%m-%d")
+    except Exception:
+        base = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+
+    ci_dt = base.replace(hour=ci[0], minute=ci[1], second=ci[2])
+    if co:
+        co_dt = base.replace(hour=co[0], minute=co[1], second=co[2])
+    else:
+        # Ещё на работе — считаем до текущего момента
+        co_dt = datetime.now()
+
+    delta = co_dt - ci_dt
+    # Ночная смена: уход "раньше" прихода => +1 сутки
+    if delta.total_seconds() < 0:
+        delta += timedelta(days=1)
+
+    total_min = int(delta.total_seconds() // 60)
+    if total_min < 0:
+        return None
+    h, m = divmod(total_min, 60)
+    return f"{h}ч {m:02d}м"
+
+
+# ---------------------------------------------------------------------------
+# Генератор отчётов
+# ---------------------------------------------------------------------------
+
 class ReportGenerator:
     """Генератор отчетов с фотографиями"""
 
@@ -23,18 +116,17 @@ class ReportGenerator:
         self.load_settings()
 
     def load_settings(self):
-        """Загрузка настроек из settings.json в корне проекта (секция app_settings)"""
+        """Загрузка настроек из settings.json (секция app_settings)."""
         if os.path.exists(SETTINGS_FILE):
             try:
                 with open(SETTINGS_FILE, 'r', encoding='utf-8') as f:
                     data = json.load(f)
-                # ✅ Читаем именно app_settings
                 self.settings.update(data.get("app_settings", {}))
             except Exception as e:
                 print(f"⚠️ ReportGenerator: не удалось загрузить settings.json: {e}")
 
     def get_employee_photos_for_date(self, date_str=None):
-        """Получить фотографии сотрудников за указанную дату"""
+        """Получить фотографии сотрудников за указанную дату."""
         if date_str is None:
             date_str = datetime.now().strftime("%Y-%m-%d")
 
@@ -47,20 +139,54 @@ class ReportGenerator:
                 for filepath in glob.glob(pattern):
                     filename = os.path.basename(filepath)
                     name_parts = filename.split('_')
-                    if len(name_parts) >= 2:
-                        employee_name = name_parts[0]
-                        if employee_name not in photos:
-                            photos[employee_name] = []
-                        photos[employee_name].append({
-                            'path': filepath,
-                            'filename': filename,
-                            'time': name_parts[1].replace('.jpg', '').replace('.jpeg', '').replace('.png', '')
-                        })
+                    if len(name_parts) < 2:
+                        continue
+                    employee_name = _fix_mojibake(name_parts[0])
+                    raw_time = os.path.splitext(name_parts[1])[0]
+                    display_time = parse_photo_time(raw_time)
 
+                    if employee_name not in photos:
+                        photos[employee_name] = []
+                    photos[employee_name].append({
+                        'path': filepath,
+                        'filename': filename,
+                        'time': raw_time,
+                        'time_display': display_time,
+                    })
         return photos
 
+    def _build_combined(self, date_str):
+        """
+        Строит объединённый словарь emp_id -> {emp, checkin, checkout, forgot, on_work}
+        для таблицы «Приход / Уход / Рабочее время».
+        """
+        combined = {}
+
+        for emp in EMPLOYEES:
+            emp_id = emp["id"]
+            info = get_employee_status(emp_id)
+            status = info.get("status", "off")
+            checkin_time = info.get("time")
+            checkout_time = info.get("checkout_time")
+            checkin_date = info.get("date")
+            forgot = info.get("forgot_checkout", False)
+
+            # Сотрудник приходил не сегодня и уже не на работе — не показываем
+            if checkin_date != date_str and status != "on":
+                continue
+
+            combined[emp_id] = {
+                'emp': emp,
+                'checkin': checkin_time,
+                'checkout': checkout_time,
+                'forgot': forgot,
+                'on_work': status == "on",
+            }
+
+        return combined
+
     def generate_report(self):
-        """Генерация отчета для мастера цеха"""
+        """Генерация отчета для мастера цеха."""
         now = datetime.now()
         date_str = now.strftime("%Y-%m-%d")
         time_str = now.strftime("%H:%M:%S")
@@ -68,53 +194,39 @@ class ReportGenerator:
         arrived_employees = []
         left_employees = []
         current_employees = []
-        forgot_employees = []                          # ← «забыли нажать УШЁЛ»
+        forgot_employees = []
 
         for emp in EMPLOYEES:
             emp_id = emp["id"]
-            status_info = get_employee_status(emp_id)
-            status = status_info.get("status", "off")
+            info = get_employee_status(emp_id)
+            status = info.get("status", "off")
+            checkin_time = info.get("time")
+            checkout_time = info.get("checkout_time")
+            checkin_date = info.get("date")
+            forgot = info.get("forgot_checkout", False)
 
-            # В config.py: приход = "time", уход = "checkout_time"
-            checkin_time  = status_info.get("time")
-            checkout_time = status_info.get("checkout_time")
-            checkin_date  = status_info.get("date")               # ← дата прихода
-            forgot        = status_info.get("forgot_checkout", False)
-
-            # ⚠️ Показываем в отчёте ТОЛЬКО тех, кто пришёл СЕГОДНЯ
-            if checkin_date != date_str:
-                # Сотрудник приходил в другой день.
-                # Если он сейчас "on" — всё равно показываем как текущего,
-                # но в «Пришли сегодня» НЕ добавляем.
-                if status == "on":
-                    current_employees.append({
-                        'emp': emp,
-                        'checkin_time': checkin_time,
-                        'checkout_time': checkout_time,
-                    })
-                continue
-
-            employee_record = {
+            record = {
                 'emp': emp,
                 'checkin_time': checkin_time,
                 'checkout_time': checkout_time,
             }
 
-            # Все, у кого есть время прихода и дата == сегодня
-            if checkin_time:
-                arrived_employees.append(employee_record)
+            # «Пришли сегодня» — только у кого дата прихода == сегодня
+            if checkin_date == date_str and checkin_time:
+                arrived_employees.append(record)
 
-            # Все, у кого есть время ухода и дата == сегодня
-            if checkout_time:
+            # «Ушли сегодня» — только у кого дата прихода == сегодня и есть уход
+            if checkin_date == date_str and checkout_time:
                 if forgot:
-                    forgot_employees.append(employee_record)   # ← отдельный список
+                    forgot_employees.append(record)
                 else:
-                    left_employees.append(employee_record)
+                    left_employees.append(record)
 
-            # Кто сейчас на работе
+            # «Сейчас на работе» — независимо от даты прихода
             if status == "on":
-                current_employees.append(employee_record)
+                current_employees.append(record)
 
+        combined = self._build_combined(date_str)
         photos = self.get_employee_photos_for_date(date_str)
 
         html_content = self.generate_html_report(
@@ -122,9 +234,10 @@ class ReportGenerator:
             left_employees,
             current_employees,
             forgot_employees,
+            combined,
             photos,
             date_str,
-            time_str
+            time_str,
         )
 
         return {
@@ -132,28 +245,68 @@ class ReportGenerator:
             'date': date_str,
             'time': time_str,
             'photos': photos,
+            'combined': combined,
             'arrived_count': len(arrived_employees),
             'left_count': len(left_employees),
             'current_count': len(current_employees),
             'forgot_count': len(forgot_employees),
-            'total_photos': sum(len(photos[emp_name]) for emp_name in photos)
+            'total_photos': sum(len(v) for v in photos.values()),
         }
 
-    def generate_html_report(self, arrived, left, current, forgot, photos, date_str, time_str):
-        """Создание красивого HTML отчета"""
+    def generate_html_report(self, arrived, left, current, forgot,
+                             combined, photos, date_str, time_str):
+        """Создание красивого HTML отчета."""
+        # Если списки не переданы — восстановим из combined
+        if not current:
+            current = [
+                {'emp': r['emp'],
+                'checkin_time': r['checkin'],
+                'checkout_time': r['checkout']}
+                for r in combined.values() if r.get('on_work')
+            ]
+        if not forgot:
+            forgot = [
+                {'emp': r['emp'],
+                'checkin_time': r['checkin'],
+                'checkout_time': r['checkout']}
+                for r in combined.values() if r.get('forgot')
+            ]
+        if not arrived:
+            arrived = [
+                {'emp': r['emp'],
+                'checkin_time': r['checkin'],
+                'checkout_time': r['checkout']}
+                for r in combined.values() if r.get('checkin')
+            ]
+        if not left:
+            left = [
+                {'emp': r['emp'],
+                'checkin_time': r['checkin'],
+                'checkout_time': r['checkout']}
+                for r in combined.values()
+                if r.get('checkout') and not r.get('forgot') and not r.get('on_work')
+            ]
 
-        # Форматируем время для отображения
-        def format_time(time_str):
+        def fmt_time(t):
+            """'22:57:17' -> '22:57'."""
+            if not t:
+                return "—"
             try:
-                if ':' in time_str:
-                    parts = time_str.split(':')
-                    if len(parts) >= 2:
-                        return f"{parts[0]}:{parts[1]}"
-                return time_str
-            except:
-                return time_str
+                parts = t.split(':')
+                if len(parts) >= 2:
+                    return f"{parts[0]}:{parts[1]}"
+                return t
+            except Exception:
+                return t
 
-        # Строим HTML
+        total_photos = sum(len(v) for v in photos.values())
+
+        # Сортировка: сначала «на работе», затем по фамилии
+        combined_rows = sorted(
+            combined.values(),
+            key=lambda r: (not r['on_work'], r['emp']['name'].lower())
+        )
+
         html = f"""
         <!DOCTYPE html>
         <html>
@@ -194,27 +347,32 @@ class ReportGenerator:
                 .content {{
                     padding: 30px 40px;
                 }}
+
+                /* === Статистика: 5 в ряд на ПК === */
                 .stats-grid {{
                     display: grid;
-                    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-                    gap: 15px;
+                    grid-template-columns: repeat(5, 1fr);
+                    gap: 10px;
                     margin-bottom: 30px;
                 }}
                 .stat-card {{
                     background: #f8f9fa;
                     border-radius: 8px;
-                    padding: 15px 20px;
+                    padding: 12px 10px;
                     border-left: 4px solid #e94560;
+                    text-align: center;
                 }}
                 .stat-card .number {{
-                    font-size: 32px;
+                    font-size: 26px;
                     font-weight: bold;
                     color: #1a1a3e;
+                    line-height: 1.1;
                 }}
                 .stat-card .label {{
-                    font-size: 14px;
+                    font-size: 12px;
                     color: #666;
                     margin-top: 4px;
+                    line-height: 1.2;
                 }}
                 .stat-card.green {{ border-left-color: #4CAF50; }}
                 .stat-card.orange {{ border-left-color: #FF9800; }}
@@ -248,11 +406,6 @@ class ReportGenerator:
                     display: flex;
                     justify-content: space-between;
                     align-items: center;
-                    transition: all 0.3s;
-                }}
-                .employee-item:hover {{
-                    background: #f0f1f3;
-                    transform: translateX(5px);
                 }}
                 .employee-name {{
                     font-weight: 500;
@@ -265,10 +418,41 @@ class ReportGenerator:
                     padding: 4px 12px;
                     border-radius: 12px;
                 }}
-                .employee-avatar {{
-                    font-size: 24px;
-                    margin-right: 10px;
+                .employee-avatar {{ font-size: 24px; margin-right: 10px; }}
+
+                /* === Таблица «Приход / Уход / Время» === */
+                .report-table {{
+                    width: 100%;
+                    border-collapse: collapse;
+                    margin-top: 10px;
+                    font-size: 14px;
                 }}
+                .report-table th {{
+                    background: #1a1a3e;
+                    color: #fff;
+                    padding: 10px 12px;
+                    text-align: left;
+                    font-weight: 600;
+                }}
+                .report-table td {{
+                    padding: 10px 12px;
+                    border-bottom: 1px solid #eee;
+                }}
+                .report-table tr:nth-child(even) td {{ background: #fafafa; }}
+                .report-table tr.on-work td {{ background: #e8f4fd; }}
+                .report-table .cell-time {{
+                    font-family: 'Consolas', monospace;
+                    white-space: nowrap;
+                }}
+                .report-table .cell-duration {{
+                    font-weight: 600;
+                    color: #1a1a3e;
+                    white-space: nowrap;
+                }}
+                .report-table .cell-name {{ font-weight: 500; }}
+                .report-table .cell-pos {{ color: #888; font-size: 12px; }}
+                .muted {{ color: #999; }}
+
                 .photos-section {{
                     margin-top: 30px;
                     border-top: 2px solid #eee;
@@ -323,11 +507,17 @@ class ReportGenerator:
                 .badge-green {{ background: #d4edda; color: #155724; }}
                 .badge-red {{ background: #f8d7da; color: #721c24; }}
                 .badge-orange {{ background: #fff3cd; color: #856404; }}
+                .badge-blue {{ background: #d1ecf1; color: #0c5460; }}
 
-                @media (max-width: 600px) {{
-                    .header {{ padding: 20px; }}
+                @media (max-width: 900px) {{
+                    .stats-grid {{ grid-template-columns: repeat(2, 1fr); }}
                     .content {{ padding: 20px; }}
-                    .stats-grid {{ grid-template-columns: 1fr 1fr; }}
+                }}
+                @media (max-width: 480px) {{
+                    .stats-grid {{ grid-template-columns: 1fr; }}
+                    .header {{ padding: 20px; }}
+                    .report-table {{ font-size: 12px; }}
+                    .report-table th, .report-table td {{ padding: 6px 8px; }}
                 }}
             </style>
         </head>
@@ -335,151 +525,39 @@ class ReportGenerator:
             <div class="container">
                 <div class="header">
                     <h1>🏭 Отчет по сотрудникам цеха</h1>
-                    <div class="subtitle">
-                        📅 {date_str} | 🕐 {time_str}
-                    </div>
+                    <div class="subtitle">📅 {date_str} | 🕐 {time_str}</div>
                 </div>
 
                 <div class="content">
-                    <!-- Статистика -->
+                    <!-- Статистика в один ряд -->
                     <div class="stats-grid">
                         <div class="stat-card green">
                             <div class="number">{len(arrived)}</div>
-                            <div class="label">✅ Пришли сегодня</div>
+                            <div class="label">✅ Пришли<br>сегодня</div>
                         </div>
                         <div class="stat-card orange">
                             <div class="number">{len(left)}</div>
-                            <div class="label">❌ Ушли сегодня</div>
+                            <div class="label">❌ Ушли<br>сегодня</div>
                         </div>
                         <div class="stat-card blue">
                             <div class="number">{len(current)}</div>
-                            <div class="label">👤 Сейчас на работе</div>
+                            <div class="label">👤 Сейчас<br>на работе</div>
                         </div>
                         <div class="stat-card warn">
                             <div class="number">{len(forgot)}</div>
-                            <div class="label">⚠️ Забыли нажать «УШЁЛ»</div>
+                            <div class="label">⚠️ Забыли<br>«УШЁЛ»</div>
                         </div>
                         <div class="stat-card">
-                            <div class="number">{sum(len(photos[emp_name]) for emp_name in photos)}</div>
-                            <div class="label">📸 Фотографий за день</div>
+                            <div class="number">{total_photos}</div>
+                            <div class="label">📸 Фото<br>за день</div>
                         </div>
                     </div>
 
-                    <!-- Пришедшие сотрудники -->
-                    <div class="section">
-                        <div class="section-title">
-                            <span>✅ Пришедшие сотрудники</span>
-                            <span class="badge badge-green">{len(arrived)}</span>
-                        </div>
-                        <ul class="employee-list">
-        """
-
-        if arrived:
-            for item in arrived:
-                emp = item['emp']
-                time = item.get('checkin_time') or "—"
-                has_photo = emp["name"] in photos
-                html += f"""
-                            <li class="employee-item">
-                                <span>
-                                    <span class="employee-avatar">{emp['avatar']}</span>
-                                    <span class="employee-name">{emp['name']}</span>
-                                    <span style="color:#888;font-size:14px;margin-left:10px;">{emp['position']}</span>
-                                </span>
-                                <span>
-                                    <span class="employee-time">🕐 {time}</span>
-                                    {f'<span style="margin-left:10px;color:#4CAF50;">📸</span>' if has_photo else ''}
-                                </span>
-                            </li>
-                """
-        else:
-            html += """
-                            <li class="employee-item" style="color:#999;justify-content:center;">
-                                Нет пришедших сотрудников
-                            </li>
-            """
-
-        html += f"""
-                        </ul>
-                    </div>
-
-                    <!-- Ушедшие сотрудники -->
-                    <div class="section">
-                        <div class="section-title">
-                            <span>❌ Ушедшие сотрудники</span>
-                            <span class="badge badge-red">{len(left)}</span>
-                        </div>
-                        <ul class="employee-list">
-        """
-
-        if left:
-            for item in left:
-                emp = item['emp']
-                time = item.get('checkout_time') or "—"
-                html += f"""
-                            <li class="employee-item">
-                                <span>
-                                    <span class="employee-avatar">{emp['avatar']}</span>
-                                    <span class="employee-name">{emp['name']}</span>
-                                    <span style="color:#888;font-size:14px;margin-left:10px;">{emp['position']}</span>
-                                </span>
-                                <span class="employee-time">🕐 {time}</span>
-                            </li>
-                """
-        else:
-            html += """
-                            <li class="employee-item" style="color:#999;justify-content:center;">
-                                Нет ушедших сотрудников
-                            </li>
-            """
-
-        html += f"""
-                        </ul>
-                    </div>
-
-                    <!-- Забыли нажать УШЁЛ -->
-                    <div class="section">
-                        <div class="section-title">
-                            <span>⚠️ Забыли нажать «УШЁЛ»</span>
-                            <span class="badge badge-orange">{len(forgot)}</span>
-                        </div>
-                        <ul class="employee-list">
-        """
-
-        if forgot:
-            for item in forgot:
-                emp = item['emp']
-                checkin = item.get('checkin_time') or "—"
-                checkout = item.get('checkout_time') or "—"
-                html += f"""
-                            <li class="employee-item" style="border-left:4px solid #FF9800;">
-                                <span>
-                                    <span class="employee-avatar">{emp['avatar']}</span>
-                                    <span class="employee-name">{emp['name']}</span>
-                                    <span style="color:#888;font-size:14px;margin-left:10px;">{emp['position']}</span>
-                                </span>
-                                <span>
-                                    <span class="employee-time">🕐 {checkin} → {checkout}</span>
-                                    <span class="badge badge-orange" style="margin-left:8px;">Авто-закрыто</span>
-                                </span>
-                            </li>
-                """
-        else:
-            html += """
-                            <li class="employee-item" style="color:#999;justify-content:center;">
-                                Нет сотрудников, забывших нажать «УШЁЛ»
-                            </li>
-            """
-
-        html += f"""
-                        </ul>
-                    </div>
-
-                    <!-- Текущие на работе -->
+                    <!-- Сейчас на работе (перемещено выше) -->
                     <div class="section">
                         <div class="section-title">
                             <span>👤 Сейчас на работе</span>
-                            <span class="badge badge-orange">{len(current)}</span>
+                            <span class="badge badge-blue">{len(current)}</span>
                         </div>
                         <ul class="employee-list">
         """
@@ -508,6 +586,117 @@ class ReportGenerator:
         html += """
                         </ul>
                     </div>
+
+                    <!-- Объединённая таблица: Приход / Уход / Время -->
+                    <div class="section">
+                        <div class="section-title">
+                            <span>📋 Приход и уход сотрудников</span>
+                            <span class="badge badge-green">{}</span>
+                        </div>
+                        <table class="report-table">
+                            <thead>
+                                <tr>
+                                    <th>Сотрудник</th>
+                                    <th>Приход</th>
+                                    <th>Уход</th>
+                                    <th>Рабочее время</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+        """.format(len(combined_rows))
+
+        if combined_rows:
+            for row in combined_rows:
+                emp = row['emp']
+                checkin = fmt_time(row['checkin'])
+                if row['checkout']:
+                    checkout = fmt_time(row['checkout'])
+                elif row['on_work']:
+                    checkout = '<span class="muted">на работе</span>'
+                else:
+                    checkout = '<span class="muted">—</span>'
+
+                duration = calc_work_duration(
+                    row['checkin'],
+                    row['checkout'],
+                    date_str,
+                )
+                if not duration:
+                    duration_html = '<span class="muted">—</span>'
+                else:
+                    duration_html = duration
+                    if row['on_work']:
+                        duration_html += ' <span class="badge badge-blue">идёт</span>'
+
+                status_badges = ''
+                if row['on_work']:
+                    status_badges += ' <span class="badge badge-blue">на работе</span>'
+                if row['forgot']:
+                    status_badges += ' <span class="badge badge-orange">авто-закрыто</span>'
+
+                row_class = ' class="on-work"' if row['on_work'] else ''
+                html += f"""
+                                <tr{row_class}>
+                                    <td>
+                                        <span class="cell-name">{emp['avatar']} {emp['name']}</span><br>
+                                        <span class="cell-pos">{emp['position']}</span>
+                                    </td>
+                                    <td class="cell-time">{checkin}</td>
+                                    <td class="cell-time">{checkout}</td>
+                                    <td class="cell-duration">{duration_html}{status_badges}</td>
+                                </tr>
+                """
+        else:
+            html += """
+                                <tr>
+                                    <td colspan="4" style="text-align:center;color:#999;">
+                                        Нет данных за сегодня
+                                    </td>
+                                </tr>
+            """
+
+        html += """
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Забыли нажать УШЁЛ -->
+                    <div class="section">
+                        <div class="section-title">
+                            <span>⚠️ Забыли нажать «УШЁЛ»</span>
+                            <span class="badge badge-orange">{}</span>
+                        </div>
+                        <ul class="employee-list">
+        """.format(len(forgot))
+
+        if forgot:
+            for item in forgot:
+                emp = item['emp']
+                checkin = fmt_time(item.get('checkin_time'))
+                checkout = fmt_time(item.get('checkout_time'))
+                html += f"""
+                            <li class="employee-item" style="border-left:4px solid #FF9800;">
+                                <span>
+                                    <span class="employee-avatar">{emp['avatar']}</span>
+                                    <span class="employee-name">{emp['name']}</span>
+                                    <span style="color:#888;font-size:14px;margin-left:10px;">{emp['position']}</span>
+                                </span>
+                                <span>
+                                    <span class="employee-time">🕐 {checkin} → {checkout}</span>
+                                    <span class="badge badge-orange" style="margin-left:8px;">Авто-закрыто</span>
+                                </span>
+                            </li>
+                """
+        else:
+            html += """
+                            <li class="employee-item" style="color:#999;justify-content:center;">
+                                Нет сотрудников, забывших нажать «УШЁЛ»
+                            </li>
+            """
+
+        html += """
+                        </ul>
+                    </div>
         """
 
         # Фотографии
@@ -517,17 +706,16 @@ class ReportGenerator:
                         <div class="section-title">📸 Фотографии сотрудников за день</div>
                         <div class="photos-grid">
             """
-
             for employee_name, photo_list in photos.items():
-                for photo in photo_list[:3]:  # Показываем до 3 фото на сотрудника
+                for photo in photo_list[:3]:
+                    cid = photo.get('cid') or photo['filename']
                     html += f"""
                             <div class="photo-item">
-                                <img src="cid:{photo['filename']}" alt="{employee_name}">
+                                <img src="cid:{cid}" alt="{employee_name}">
                                 <div class="photo-name">{employee_name}</div>
-                                <div class="photo-time">🕐 {photo['time'][:4]}:{photo['time'][4:6]}</div>
+                                <div class="photo-time">🕐 {photo['time_display']}</div>
                             </div>
                     """
-
             html += """
                         </div>
                     </div>
@@ -544,11 +732,10 @@ class ReportGenerator:
         </body>
         </html>
         """
-
         return html
 
     def send_report(self):
-        """Отправка отчета по email (с подробным логированием)"""
+        """Отправка отчета по email (с подробным логированием)."""
         import traceback
         from datetime import datetime as _dt
 
@@ -559,7 +746,6 @@ class ReportGenerator:
         log("=" * 60)
         log("🚀 Начало отправки отчета")
 
-        # ---------- 1. Загрузка настроек ----------
         try:
             self.load_settings()
             log("📂 Настройки загружены из settings.json")
@@ -579,7 +765,6 @@ class ReportGenerator:
         log(f"   Получатель  : {receiver}")
         log(f"   Пароль      : {'*' * len(password) if password else '(пусто)'}")
 
-        # ---------- 2. Проверка настроек ----------
         missing = []
         if not smtp_server: missing.append("email_smtp_server")
         if not smtp_port:   missing.append("email_smtp_port")
@@ -597,11 +782,11 @@ class ReportGenerator:
             log(f"❌ Некорректный порт: {smtp_port}")
             return False
 
-        # ---------- 3. Генерация отчета ----------
+        # ---------- Генерация данных отчета ----------
         try:
-            log("📝 Генерация HTML-отчета...")
+            log("📝 Генерация данных отчета...")
             report_data = self.generate_report()
-            log(f"   ✅ Отчет сгенерирован: "
+            log(f"   ✅ Данные готовы: "
                 f"{report_data['arrived_count']} пришли, "
                 f"{report_data['left_count']} ушли, "
                 f"{report_data['current_count']} на работе, "
@@ -612,47 +797,87 @@ class ReportGenerator:
             traceback.print_exc()
             return False
 
-        # ---------- 4. Сборка письма ----------
+        # ---------- Шаг 1: читаем фото в память, проставляем cid ----------
+        # (прикреплять будем ПОСЛЕ HTML — так требует multipart/related)
         try:
-            log("✉️ Сборка MIME-сообщения...")
-            msg = MIMEMultipart('related')
-            msg['From'] = sender
-            msg['To'] = receiver
-            msg['Subject'] = (
-                f"🏭 Отчет по сотрудникам цеха от "
-                f"{report_data['date']} {report_data['time']}"
-            )
-
-            msg_html = MIMEText(report_data['html'], 'html', 'utf-8')
-            msg.attach(msg_html)
-            log("   ✅ HTML-часть прикреплена")
-
-            # Прикрепляем фотографии
+            photos_to_attach = []   # список (cid, MIMEImage)
             attached_photos = 0
             failed_photos = 0
+
             for employee_name, photo_list in report_data['photos'].items():
                 for photo in photo_list:
                     try:
                         with open(photo['path'], 'rb') as f:
                             img_data = f.read()
+
                         img = MIMEImage(img_data)
-                        # Определяем подтип по расширению
                         ext = os.path.splitext(photo['filename'])[1].lower()
                         if ext in ('.jpg', '.jpeg'):
                             img.add_header('Content-Type', 'image/jpeg')
                         elif ext == '.png':
                             img.add_header('Content-Type', 'image/png')
-                        img.add_header('Content-ID', f'<{photo["filename"]}>')
+
+                        # ASCII Content-ID — без кириллицы
+                        cid = f"photo_{attached_photos + 1}@report.local"
+                        img.add_header('Content-ID', f'<{cid}>')
                         img.add_header('Content-Disposition', 'inline',
-                                       filename=photo['filename'])
-                        msg.attach(img)
+                                    filename=photo['filename'])
+
+                        photo['cid'] = cid
+                        photos_to_attach.append(img)
                         attached_photos += 1
                     except Exception as e:
                         failed_photos += 1
                         log(f"   ⚠️ Не удалось прикрепить {photo['filename']}: {e}")
 
-            log(f"   ✅ Прикреплено фото: {attached_photos} "
+            log(f"   ✅ Фото подготовлено: {attached_photos} "
                 f"(ошибок: {failed_photos})")
+        except Exception as e:
+            log(f"❌ Ошибка подготовки фото: {e}")
+            traceback.print_exc()
+            return False
+
+        # ---------- Шаг 2: генерируем HTML (cid уже проставлены) ----------
+        try:
+            html = self.generate_html_report(
+                [], [], [], [],                       # восстановятся из combined
+                report_data['combined'],
+                report_data['photos'],
+                report_data['date'],
+                report_data['time'],
+            )
+            if not html or not html.strip():
+                log("❌ HTML пустой — прерываем отправку")
+                return False
+            log(f"   ✅ HTML сгенерирован ({len(html)} символов)")
+        except Exception as e:
+            log(f"❌ Ошибка генерации HTML: {e}")
+            traceback.print_exc()
+            return False
+
+        # ---------- Шаг 3: собираем письмо, HTML ПЕРВЫМ ----------
+        try:
+            log("✉️ Сборка MIME-сообщения...")
+
+            # Корневой контейнер — mixed (на случай будущих вложений)
+            msg = MIMEMultipart('related')
+            msg['From'] = sender
+            msg['To'] = receiver
+            # Явное кодирование Subject — надёжнее для эмодзи
+            from email.header import Header
+            msg['Subject'] = Header(
+                f"Отчет по сотрудникам цеха от {report_data['date']} {report_data['time']}",
+                'utf-8'
+            )
+
+            # ⚠️ ВАЖНО: HTML-часть ПЕРВОЙ в multipart/related
+            msg.attach(MIMEText(html, 'html', 'utf-8'))
+            log("   ✅ HTML-часть прикреплена (первой)")
+
+            # Теперь картинки — после HTML
+            for img in photos_to_attach:
+                msg.attach(img)
+            log(f"   ✅ Картинки прикреплены ({len(photos_to_attach)})")
 
             total_size = len(msg.as_string())
             log(f"   📦 Размер письма: ~{total_size / 1024:.1f} КБ")
@@ -661,7 +886,7 @@ class ReportGenerator:
             traceback.print_exc()
             return False
 
-        # ---------- 5. Подключение к SMTP ----------
+        # ---------- Шаг 4: SMTP ----------
         log(f"🔌 Подключение к {smtp_server}:{smtp_port} ...")
         try:
             server = smtplib.SMTP(smtp_server, smtp_port, timeout=30)
@@ -671,24 +896,20 @@ class ReportGenerator:
             return False
 
         try:
-            # EHLO
             try:
-                code, msg_ehlo = server.ehlo()
+                code, _ = server.ehlo()
                 log(f"   EHLO → {code}")
             except Exception as e:
                 log(f"   ⚠️ EHLO не удался: {e}")
 
-            # STARTTLS
             try:
                 log("   🔒 STARTTLS ...")
                 server.starttls()
                 server.ehlo()
                 log("   ✅ TLS-шифрование включено")
             except Exception as e:
-                log(f"   ⚠️ STARTTLS не удался: {e} "
-                    f"(продолжаем без шифрования)")
+                log(f"   ⚠️ STARTTLS не удался: {e} (продолжаем без шифрования)")
 
-            # LOGIN
             log("   🔑 Авторизация ...")
             try:
                 server.login(sender, password)
@@ -703,7 +924,6 @@ class ReportGenerator:
                 server.quit()
                 return False
 
-            # SEND
             log("   📤 Отправка письма ...")
             try:
                 server.send_message(msg)
@@ -713,7 +933,6 @@ class ReportGenerator:
                 server.quit()
                 return False
 
-            # QUIT
             try:
                 server.quit()
                 log("   👋 Соединение закрыто")
