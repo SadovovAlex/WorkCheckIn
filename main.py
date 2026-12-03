@@ -251,38 +251,8 @@ class TouchTerminalApp:
                 self.root.after(WEATHER_UPDATE_INTERVAL_MS, _do_update)
 
     def _create_news_widget(self, parent):
+        """Блок новостей на экране ожидания. Загрузка — в фоне."""
         import threading
-
-        frame = tk.Frame(parent, bg='#0a0a1a')
-        frame.pack(pady=15, fill='x', padx=40)
-
-        title = tk.Label(frame, text="📰 НОВОСТИ ЭЛЕКТРОСТАЛИ",
-                        font=("Arial", 18, "bold"), bg='#0a0a1a', fg='#e94560')
-        title.pack(anchor='w', pady=(0, 8))
-
-        loading = tk.Label(frame, text="Загрузка новостей...",
-                        font=("Arial", 12), bg='#0a0a1a', fg='#666688')
-        loading.pack(anchor='w')
-
-        def _load():
-            try:
-                from src.news import get_news
-                news = get_news()
-            except Exception as e:
-                print(f"⚠️ Не удалось получить новости: {e}")
-                news = []
-            # вернуться в UI-поток
-            try:
-                parent.after(0, lambda: _render(news))
-            except Exception:
-                pass
-
-        def _render(news):
-            if not loading.winfo_exists():
-                return
-            loading.destroy()
-            if not news:
-                return
 
         frame = tk.Frame(parent, bg='#0a0a1a')
         frame.pack(pady=15, fill='x', padx=40)
@@ -296,47 +266,82 @@ class TouchTerminalApp:
         )
         title.pack(anchor='w', pady=(0, 8))
 
-        for item in news[:3]:
-            row = tk.Frame(frame, bg='#1a1a3e', padx=10, pady=8)
-            row.pack(fill='x', pady=3)
+        loading = tk.Label(
+            frame,
+            text="Загрузка новостей...",
+            font=("Arial", 12),
+            bg='#0a0a1a',
+            fg='#666688'
+        )
+        loading.pack(anchor='w')
 
-            local_img = item.get("local_image")
-            if local_img and os.path.exists(local_img):
-                try:
-                    from PIL import Image, ImageTk
-                    img = Image.open(local_img)
-                    img.thumbnail((80, 80))
-                    photo = ImageTk.PhotoImage(img)
-                    lbl = tk.Label(row, image=photo, bg='#1a1a3e')
-                    lbl.image = photo
-                    lbl.pack(side='left', padx=(0, 10))
-                except Exception:
-                    pass
+        def _load():
+            try:
+                from src.news import get_news
+                news = get_news()
+            except Exception as e:
+                print(f"⚠️ Не удалось получить новости: {e}")
+                news = []
+            try:
+                parent.after(0, lambda: _render(news))
+            except Exception:
+                pass
 
-            text_frame = tk.Frame(row, bg='#1a1a3e')
-            text_frame.pack(side='left', fill='x', expand=True)
+        def _render(news):
+            # Если idle-экран уже уничтожен — ничего не рисуем
+            try:
+                if not loading.winfo_exists():
+                    return
+                loading.destroy()
+            except Exception:
+                return
+            if not news:
+                return
 
-            news_title = tk.Label(
-                text_frame,
-                text=item["title"][:120],
-                font=("Arial", 13, "bold"),
-                bg='#1a1a3e',
-                fg='white',
-                anchor='w',
-                justify='left',
-                wraplength=800
-            )
-            news_title.pack(anchor='w')
+            for item in news[:3]:
+                row = tk.Frame(frame, bg='#1a1a3e', padx=10, pady=8)
+                row.pack(fill='x', pady=3)
 
-            src = tk.Label(
-                text_frame,
-                text="Источник: regions.ru",
-                font=("Arial", 9),
-                bg='#1a1a3e',
-                fg='#8888aa',
-                anchor='w'
-            )
-            src.pack(anchor='w')
+                local_img = item.get("local_image")
+                if local_img and os.path.exists(local_img):
+                    try:
+                        from PIL import Image, ImageTk
+                        img = Image.open(local_img)
+                        img.thumbnail((80, 80))
+                        photo = ImageTk.PhotoImage(img)
+                        lbl = tk.Label(row, image=photo, bg='#1a1a3e')
+                        lbl.image = photo
+                        lbl.pack(side='left', padx=(0, 10))
+                    except Exception:
+                        pass
+
+                text_frame = tk.Frame(row, bg='#1a1a3e')
+                text_frame.pack(side='left', fill='x', expand=True)
+
+                news_title = tk.Label(
+                    text_frame,
+                    text=item["title"][:120],
+                    font=("Arial", 13, "bold"),
+                    bg='#1a1a3e',
+                    fg='white',
+                    anchor='w',
+                    justify='left',
+                    wraplength=800
+                )
+                news_title.pack(anchor='w')
+
+                src = tk.Label(
+                    text_frame,
+                    text="Источник: regions.ru",
+                    font=("Arial", 9),
+                    bg='#1a1a3e',
+                    fg='#8888aa',
+                    anchor='w'
+                )
+                src.pack(anchor='w')
+
+        threading.Thread(target=_load, daemon=True).start()
+
 
     def schedule_news_update(self):
         NEWS_UPDATE_INTERVAL_MS = 30 * 60 * 1000
