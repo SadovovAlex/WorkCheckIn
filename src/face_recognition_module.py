@@ -64,10 +64,18 @@ class FaceRecognitionModule:
             os.makedirs(LOGS_DIR, exist_ok=True)
             print(f"📁 Создана папка логов: {LOGS_DIR}")
 
-        # Загружаем сохраненные лица
-        self.load_known_faces()
-
+         # ❌ НЕ грузим лица здесь — только по требованию (см. ensure_faces_loaded).
+        # Это позволяет импортировать модуль и ставить callback даже при
+        # face_recognition_enabled=false без загрузки хаар-каскада и обхода photos.
+        self._faces_loaded = False
         self._log_debug("📷 Используем камеру из camera_manager")
+
+    def ensure_faces_loaded(self):
+        """Ленивая загрузка каскада и известных лиц (вызывается перед стартом)."""
+        if self._faces_loaded:
+            return
+        self.load_known_faces()
+        self._faces_loaded = True
 
     def _load_confidence(self):
         """Загрузка порога уверенности из settings.json в корне проекта"""
@@ -100,12 +108,13 @@ class FaceRecognitionModule:
             log_file = os.path.join(LOGS_DIR, "face_recognition_debug.log")
             with open(log_file, "a", encoding="utf-8") as f:
                 f.write(log_entry)
-            print(log_entry.strip())
+            print(message)        # builtins.print сам добавит timestamp
         except Exception as e:
             print(f"❌ Ошибка записи лога: {e}")
 
     def load_known_faces(self):
         """Загрузка известных лиц из папки photos в корне проекта"""
+        self.known_faces = {}            # ← очищаем перед перезагрузкой
         try:
             if not os.path.exists(PHOTOS_DIR):
                 self._log_debug(f"⚠️ Папка photos не найдена: {PHOTOS_DIR}", "WARNING")
@@ -191,6 +200,8 @@ class FaceRecognitionModule:
         if self.running:
             self._log_debug("⚠️ Распознавание уже запущено")
             return
+
+        self.ensure_faces_loaded()       # грузим лица 
 
         if not self.known_faces:
             self._log_debug("❌ Нет загруженных лиц для распознавания", "ERROR")

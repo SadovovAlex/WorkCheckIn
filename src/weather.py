@@ -143,42 +143,46 @@ class WeatherService:
         return weather
 
     def get_weather(self):
-        """Получить текущую погоду (кеш 15 минут)"""
-        # ✅ Кеширование на 15 минут, с корректным подсчётом
+        """Получить текущую погоду (кеш 15 минут, даже при неудаче)."""
+        now = datetime.now()
+
+        # ✅ Кеш работает ВСЕГДА: и для успеха, и для ошибки
         if self.last_update and self.cache:
-            delta = datetime.now() - self.last_update
-            if delta.total_seconds() < 900:   # 15 минут
+            delta = now - self.last_update
+            if delta.total_seconds() < 900:
                 return self.cache
 
         # 1) Основные источники
         for name, fn in (
-            # ("wttr.in",    self._get_wttr),
-            # ("Gismeteo",   self._get_gismeteo),
-            ("Яндекс",       self._get_yandex),
-            # ("Open-Meteo", self._get_open_meteo),
+            ("Яндекс", self._get_yandex),
         ):
             try:
                 t = time.time()
                 weather = fn()
                 if weather and weather.get("temp", "--°C") != "--°C":
                     self.cache = weather
-                    self.last_update = datetime.now()
+                    self.last_update = now          # ← фиксируем время успеха
                     self._log(f"✅ {name} за {time.time()-t:.2f}s → {weather}")
                     return weather
                 self._log(f"⚠️ {name}: пустой результат", "WARNING")
             except Exception as e:
                 self._log(f"❌ {name} ошибка: {e}", "ERROR")
 
-        # Если источник не сработал — вернуть кеш (даже устаревший)
+        # ✅ Даже если источник не ответил — ставим кеш-заглушку на 15 мин,
+        #    чтобы не долбить сеть каждые 30 секунд
         if self.cache:
-            self._log("⚠️ Отдаём кеш (источники не ответили)", "WARNING")
+            self._log("⚠️ Отдаём старый кеш (источники не ответили)", "WARNING")
+            self.last_update = now                  # ← НОВОЕ: фиксируем время
             return self.cache
 
-        # Совсем ничего — дефолт
-        return {
+        fallback = {
             "temp": "+-1°C", "condition": "неЯсно", "icon": "☀️",
             "humidity": "0%", "wind": "0 м/с"
         }
+        self.cache = fallback
+        self.last_update = now                      # ← НОВОЕ: фиксируем время
+        self._log("⚠️ Все источники недоступны — кеш-заглушка на 15 мин", "WARNING")
+        return fallback
     
     def _get_gismeteo(self):
         """Получение погоды с Gismeteo"""

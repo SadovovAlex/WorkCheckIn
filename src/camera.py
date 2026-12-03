@@ -157,7 +157,7 @@ class CameraManager:
         print("📷 Поток захвата остановлен, камера освобождена")
 
     @staticmethod
-    def scan_cameras(max_index=6):
+    def scan_cameras(max_index=3):
         cams = []
         for idx in range(max_index):
             try:

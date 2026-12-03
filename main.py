@@ -116,21 +116,45 @@ class TouchTerminalApp:
         from src.camera import camera_manager
         print(f"📷 Открываем камеру id={CAMERA_SETTINGS.get('camera_id', 0)}...")
         camera_manager.start()
-        import time
-        for _ in range(50):
+
+        # ✅ Не блокируем __init__: ждём готовности в фоне через root.after
+        def _check_ready(attempt=0):
             if camera_manager.is_ready():
                 print("✅ Камера готова (main)")
                 return
-            time.sleep(0.1)
-        print("⚠️ Камера не открылась за 5 секунд")
+            if attempt >= 50:          # 5 сек
+                print("⚠️ Камера не открылась за 5 секунд")
+                return
+            self.root.after(100, lambda: _check_ready(attempt + 1))
+
+        self.root.after(100, _check_ready)
 
     def autodetect_camera(self):
         if self.settings.get("camera_id_lock", False):
             print(f"📷 camera_id зафиксирован: {CAMERA_SETTINGS['camera_id']}")
             return
 
+        preferred = CAMERA_SETTINGS.get("camera_id", 0)
+
+        # ✅ БЫСТРАЯ ПРОВЕРКА: открываем текущий camera_id напрямую.
+        # Это ~200-500 мс вместо 8+ сек перебора.
+        import cv2
         try:
-            cams = CameraManager.scan_cameras(max_index=6)
+            cap = cv2.VideoCapture(preferred, cv2.CAP_DSHOW)
+            if cap.isOpened():
+                ok, _ = cap.read()
+                cap.release()
+                if ok:
+                    print(f"✅ camera_id={preferred} рабочий — сканирование пропущено")
+                    return
+            else:
+                cap.release()
+        except Exception as e:
+            print(f"⚠️ Быстрая проверка camera_id={preferred} не удалась: {e}")
+
+        # Только если быстрая проверка провалилась — полный скан
+        try:
+            cams = CameraManager.scan_cameras(max_index=3)
         except Exception as e:
             print(f"⚠️ Ошибка сканирования камер: {e}")
             return
@@ -139,7 +163,6 @@ class TouchTerminalApp:
             print("❌ Камеры не найдены — оставляем текущий camera_id")
             return
 
-        preferred = CAMERA_SETTINGS.get("camera_id", 0)
         if any(c["index"] == preferred for c in cams):
             print(f"✅ Используем настроенный camera_id={preferred}")
             return
@@ -149,7 +172,7 @@ class TouchTerminalApp:
             best = max(usb, key=lambda c: c["width"] * c["height"])
             CAMERA_SETTINGS["camera_id"] = best["index"]
             print(f"🎯 Автовыбор USB-камеры: id={best['index']} "
-                  f"({best['width']}x{best['height']})")
+                f"({best['width']}x{best['height']})")
             return
 
         CAMERA_SETTINGS["camera_id"] = cams[0]["index"]
@@ -201,11 +224,16 @@ class TouchTerminalApp:
 
     # ---------- ПРОЧЕЕ ----------
     def update_weather(self):
-        if hasattr(self, 'main_ui') and hasattr(self.main_ui, 'update_weather'):
+        if not (hasattr(self, 'main_ui') and hasattr(self.main_ui, 'update_weather')):
+            return
+        # ✅ Погода грузится в фоне, UI не блокируется
+        import threading
+        def _worker():
             try:
                 self.main_ui.update_weather()
             except Exception as e:
                 print(f"Ошибка обновления погоды: {e}")
+        threading.Thread(target=_worker, daemon=True).start()
 
     def schedule_weather_update(self):
         """Планирует обновление погоды каждые 15 минут (900 000 мс)."""
@@ -215,26 +243,46 @@ class TouchTerminalApp:
             try:
                 self.update_weather()
                 import src.config as _cfg
-                _cfg.WEATHER = _cfg.get_weather()
+                # ✅ Сбрасываем кеш, чтобы следующий вызов взял свежую погоду
+                _cfg._WEATHER_CACHE = None
             except Exception as e:
                 print(f"⚠️ Ошибка обновления погоды: {e}")
             finally:
                 self.root.after(WEATHER_UPDATE_INTERVAL_MS, _do_update)
 
-        self.root.after(WEATHER_UPDATE_INTERVAL_MS, _do_update)
-
     def _create_news_widget(self, parent):
-        """Блок новостей на экране ожидания."""
-        from src.news import get_news
+        import threading
 
-        try:
-            news = get_news()
-        except Exception as e:
-            print(f"⚠️ Не удалось получить новости: {e}")
-            news = []
+        frame = tk.Frame(parent, bg='#0a0a1a')
+        frame.pack(pady=15, fill='x', padx=40)
 
-        if not news:
-            return
+        title = tk.Label(frame, text="📰 НОВОСТИ ЭЛЕКТРОСТАЛИ",
+                        font=("Arial", 18, "bold"), bg='#0a0a1a', fg='#e94560')
+        title.pack(anchor='w', pady=(0, 8))
+
+        loading = tk.Label(frame, text="Загрузка новостей...",
+                        font=("Arial", 12), bg='#0a0a1a', fg='#666688')
+        loading.pack(anchor='w')
+
+        def _load():
+            try:
+                from src.news import get_news
+                news = get_news()
+            except Exception as e:
+                print(f"⚠️ Не удалось получить новости: {e}")
+                news = []
+            # вернуться в UI-поток
+            try:
+                parent.after(0, lambda: _render(news))
+            except Exception:
+                pass
+
+        def _render(news):
+            if not loading.winfo_exists():
+                return
+            loading.destroy()
+            if not news:
+                return
 
         frame = tk.Frame(parent, bg='#0a0a1a')
         frame.pack(pady=15, fill='x', padx=40)
@@ -360,45 +408,54 @@ class TouchTerminalApp:
         self.idle_frame.pack(expand=True, fill='both')
 
         self.idle_time_label = tk.Label(
-            self.idle_frame,
-            font=("Arial", 120, "bold"),
-            bg='#0a0a1a',
-            fg='#e94560'
+            self.idle_frame, font=("Arial", 120, "bold"),
+            bg='#0a0a1a', fg='#e94560'
         )
         self.idle_time_label.pack(expand=True)
 
         self.idle_date_label = tk.Label(
-            self.idle_frame,
-            font=("Arial", 36),
-            bg='#0a0a1a',
-            fg='#8888aa'
+            self.idle_frame, font=("Arial", 36),
+            bg='#0a0a1a', fg='#8888aa'
         )
         self.idle_date_label.pack()
 
-        from src.config import get_current_weather
-        w = get_current_weather()
-        weather_text = f"{w['icon']} {w['temp']} | {w['condition']}"
+        # ✅ Погода: показываем заглушку, обновляем в фоне
         weather_label = tk.Label(
-            self.idle_frame,
-            text=weather_text,
-            font=("Arial", 32),
-            bg='#0a0a1a',
-            fg='white'
+            self.idle_frame, text="🌡️ загрузка...",
+            font=("Arial", 32), bg='#0a0a1a', fg='white'
         )
         weather_label.pack(pady=10)
+
+        import threading
+        def _load_weather():
+            try:
+                from src.config import _get_weather_cached
+                w = _get_weather_cached()
+                text = f"{w['icon']} {w['temp']} | {w['condition']}"
+            except Exception as e:
+                print(f"⚠️ Погода недоступна: {e}")
+                text = "🌡️ --"
+            try:
+                self.root.after(0, lambda: _update_label(text))
+            except Exception:
+                pass
+
+        def _update_label(text):
+            if weather_label.winfo_exists():
+                weather_label.config(text=text)
+
+        threading.Thread(target=_load_weather, daemon=True).start()
 
         self._create_news_widget(self.idle_frame)
 
         hint = tk.Label(
-            self.idle_frame,
-            text="👆 Нажмите на экран для продолжения",
-            font=("Arial", 24),
-            bg='#0a0a1a',
-            fg='#666688'
+            self.idle_frame, text="👆 Нажмите на экран для продолжения",
+            font=("Arial", 24), bg='#0a0a1a', fg='#666688'
         )
         hint.pack(pady=20)
 
         self.update_idle_time()
+
 
     def update_idle_time(self):
         if hasattr(self, 'idle_frame') and self.idle_frame.winfo_exists():

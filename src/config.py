@@ -373,7 +373,27 @@ def get_current_weather():
     return get_weather()
 
 
-WEATHER = get_weather()
+# Погода загружается лениво — при первом обращении, а не при импорте
+_WEATHER_CACHE = None
+
+def _get_weather_cached():
+    global _WEATHER_CACHE
+    if _WEATHER_CACHE is None:
+        try:
+            _WEATHER_CACHE = get_weather()
+        except Exception as e:
+            print(f"⚠️ Не удалось получить погоду: {e}")
+            _WEATHER_CACHE = {"temp": "--", "condition": "нет данных",
+                              "icon": "🌡️", "humidity": 0, "wind": 0}
+    if _WEATHER_CACHE is None:
+        _WEATHER_CACHE = {"temp": "--", "condition": "нет данных",
+                          "icon": "🌡️", "humidity": 0, "wind": 0}
+    return _WEATHER_CACHE
+
+# Обратная совместимость: WEATHER как свойство не сделать на уровне модуля,
+# поэтому оставляем переменную, но заполняем её позже.
+WEATHER = {"temp": "--", "condition": "загрузка...", "icon": "🌡️",
+           "humidity": 0, "wind": 0}
 
 
 # ============================================================
