@@ -169,15 +169,24 @@ class ReportGenerator:
             checkin_time = info.get("time")
             checkout_time = info.get("checkout_time")
             checkin_date = info.get("date")
+            checkout_date = info.get("checkout_date")         
             forgot = info.get("forgot_checkout", False)
 
-            # Сотрудник приходил не сегодня и уже не на работе — не показываем
-            if checkin_date != date_str and status != "on":
+            # Смена относится к этому дню, если приход ИЛИ уход пришёлся
+            # на date_str, либо смена ещё открыта (сотрудник на работе).
+            # Это ловит ночные смены (приход вчера, уход сегодня).
+            relates_to_day = (
+                checkin_date == date_str
+                or checkout_date == date_str
+                or status == "on"
+            )
+            if not relates_to_day:
                 continue
 
             combined[emp_id] = {
                 'emp': emp,
                 'checkin': checkin_time,
+                'checkin_date': checkin_date,
                 'checkout': checkout_time,
                 'forgot': forgot,
                 'on_work': status == "on",
@@ -203,20 +212,29 @@ class ReportGenerator:
             checkin_time = info.get("time")
             checkout_time = info.get("checkout_time")
             checkin_date = info.get("date")
+            checkout_date = info.get("checkout_date")          # ← НОВОЕ
             forgot = info.get("forgot_checkout", False)
 
             record = {
                 'emp': emp,
                 'checkin_time': checkin_time,
+                'checkin_date': checkin_date,                  # ← НОВОЕ
                 'checkout_time': checkout_time,
             }
 
-            # «Пришли сегодня» — только у кого дата прихода == сегодня
-            if checkin_date == date_str and checkin_time:
+            # «Пришли сегодня» — приход сегодня, либо ночная смена,
+            # начатая вчера и закрытая сегодня
+            if checkin_time and (
+                checkin_date == date_str
+                or (checkout_date == date_str and checkin_date != date_str)
+            ):
                 arrived_employees.append(record)
 
-            # «Ушли сегодня» — только у кого дата прихода == сегодня и есть уход
-            if checkin_date == date_str and checkout_time:
+            # «Ушли сегодня» — уход пришёлся на сегодня (в т.ч. ночная смена)
+            if checkout_time and (
+                checkin_date == date_str
+                or checkout_date == date_str                  # ← ключевое
+            ):
                 if forgot:
                     forgot_employees.append(record)
                 else:
@@ -619,7 +637,7 @@ class ReportGenerator:
                 duration = calc_work_duration(
                     row['checkin'],
                     row['checkout'],
-                    date_str,
+                    row.get('checkin_date') or date_str,       # ← дата прихода
                 )
                 if not duration:
                     duration_html = '<span class="muted">—</span>'
