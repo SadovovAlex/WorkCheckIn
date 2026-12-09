@@ -53,3 +53,4 @@ desktop.ini
 # ===== Jupyter =====
 .ipynb_checkpoints/
 cache/*
+api_pending.json

@@ -19,13 +19,6 @@ from datetime import datetime
 import json
 import os
 
-# Опционально: приглушить WARN от OpenCV (раскомментируйте, если мешает)
-# try:
-#     import cv2
-#     cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
-# except Exception:
-#     pass
-
 from src.config import APP_SETTINGS, EMPLOYEES, CAMERA_SETTINGS, SETTINGS_FILE
 from src.ui_main import MainUI
 from src.ui_employee import EmployeeDialog
@@ -76,9 +69,9 @@ class TouchTerminalApp:
         self.check_forgotten_shifts()
         self.schedule_shift_auto_close()
 
-        # ✅ Периодическое обновление погоды
-        self.update_weather()                        # первый вызов сразу
-        self.schedule_weather_update()               # ← повтор каждые 15 минут
+        # ✅ Периодическое обновление погоды перенес в def run(self):
+        #self.update_weather()                        # первый вызов сразу
+        #self.schedule_weather_update()               # ← повтор каждые 15 минут
 
         # ✅ Новости — обновляем каждые 30 минут
         self.schedule_news_update()
@@ -282,7 +275,99 @@ class TouchTerminalApp:
             finally:
                 self.root.after(WEATHER_UPDATE_INTERVAL_MS, _do_update)
 
-    def _create_news_widget(self, parent):
+    # def _create_news_widget(self, parent):
+    #     """Блок новостей на экране ожидания. Загрузка — в фоне."""
+    #     import threading
+
+    #     frame = tk.Frame(parent, bg='#0a0a1a')
+    #     frame.pack(pady=15, fill='x', padx=40)
+
+    #     title = tk.Label(
+    #         frame,
+    #         text="📰 НОВОСТИ ЭЛЕКТРОСТАЛИ",
+    #         font=("Arial", 18, "bold"),
+    #         bg='#0a0a1a',
+    #         fg='#e94560'
+    #     )
+    #     title.pack(anchor='w', pady=(0, 8))
+
+    #     loading = tk.Label(
+    #         frame,
+    #         text="Загрузка новостей...",
+    #         font=("Arial", 12),
+    #         bg='#0a0a1a',
+    #         fg='#666688'
+    #     )
+    #     loading.pack(anchor='w')
+
+    #     def _load():
+    #         try:
+    #             from src.news import get_news
+    #             news = get_news()
+    #         except Exception as e:
+    #             print(f"⚠️ Не удалось получить новости: {e}")
+    #             news = []
+    #         try:
+    #             parent.after(0, lambda: _render(news))
+    #         except Exception:
+    #             pass
+
+    #     def _render(news):
+    #         # Если idle-экран уже уничтожен — ничего не рисуем
+    #         try:
+    #             if not loading.winfo_exists():
+    #                 return
+    #             loading.destroy()
+    #         except Exception:
+    #             return
+    #         if not news:
+    #             return
+
+    #         for item in news[:3]:
+    #             row = tk.Frame(frame, bg='#1a1a3e', padx=10, pady=8)
+    #             row.pack(fill='x', pady=3)
+
+    #             local_img = item.get("local_image")
+    #             if local_img and os.path.exists(local_img):
+    #                 try:
+    #                     from PIL import Image, ImageTk
+    #                     img = Image.open(local_img)
+    #                     img.thumbnail((80, 80))
+    #                     photo = ImageTk.PhotoImage(img)
+    #                     lbl = tk.Label(row, image=photo, bg='#1a1a3e')
+    #                     lbl.image = photo
+    #                     lbl.pack(side='left', padx=(0, 10))
+    #                 except Exception:
+    #                     pass
+
+    #             text_frame = tk.Frame(row, bg='#1a1a3e')
+    #             text_frame.pack(side='left', fill='x', expand=True)
+
+    #             news_title = tk.Label(
+    #                 text_frame,
+    #                 text=item["title"][:120],
+    #                 font=("Arial", 13, "bold"),
+    #                 bg='#1a1a3e',
+    #                 fg='white',
+    #                 anchor='w',
+    #                 justify='left',
+    #                 wraplength=800
+    #             )
+    #             news_title.pack(anchor='w')
+
+    #             src = tk.Label(
+    #                 text_frame,
+    #                 text="Источник: regions.ru",
+    #                 font=("Arial", 9),
+    #                 bg='#1a1a3e',
+    #                 fg='#8888aa',
+    #                 anchor='w'
+    #             )
+    #             src.pack(anchor='w')
+
+    #     threading.Thread(target=_load, daemon=True).start()
+
+    def _create_news_widget2(self, parent):
         """Блок новостей на экране ожидания. Загрузка — в фоне."""
         import threading
 
@@ -291,7 +376,7 @@ class TouchTerminalApp:
 
         title = tk.Label(
             frame,
-            text="📰 НОВОСТИ ЭЛЕКТРОСТАЛИ",
+            text="📰 НОВОСТИ",
             font=("Arial", 18, "bold"),
             bg='#0a0a1a',
             fg='#e94560'
@@ -309,7 +394,7 @@ class TouchTerminalApp:
 
         def _load():
             try:
-                from src.news import get_news
+                from src.news2 import get_news
                 news = get_news()
             except Exception as e:
                 print(f"⚠️ Не удалось получить новости: {e}")
@@ -330,7 +415,7 @@ class TouchTerminalApp:
             if not news:
                 return
 
-            for item in news[:3]:
+            for item in news[:5]:
                 row = tk.Frame(frame, bg='#1a1a3e', padx=10, pady=8)
                 row.pack(fill='x', pady=3)
 
@@ -362,9 +447,24 @@ class TouchTerminalApp:
                 )
                 news_title.pack(anchor='w')
 
+                # Короткий текст новости
+                summary_text = (item.get("summary") or "").strip()
+                if summary_text:
+                    news_summary = tk.Label(
+                        text_frame,
+                        text=summary_text[:200],
+                        font=("Arial", 10),
+                        bg='#1a1a3e',
+                        fg='#ccccdd',
+                        anchor='w',
+                        justify='left',
+                        wraplength=800
+                    )
+                    news_summary.pack(anchor='w', pady=(2, 0))
+
                 src = tk.Label(
                     text_frame,
-                    text="Источник: regions.ru",
+                    text="Источник: rbc.ru",
                     font=("Arial", 9),
                     bg='#1a1a3e',
                     fg='#8888aa',
@@ -483,7 +583,7 @@ class TouchTerminalApp:
 
         threading.Thread(target=_load_weather, daemon=True).start()
 
-        self._create_news_widget(self.idle_frame)
+        self._create_news_widget2(self.idle_frame)
 
         hint = tk.Label(
             self.idle_frame, text="👆 Нажмите на экран для продолжения",
@@ -522,6 +622,9 @@ class TouchTerminalApp:
         self.idle_monitor.reset()
 
     def run(self):
+        self.root.after(100, self.update_weather)
+        self.root.after(200, self.schedule_weather_update)
+        self.root.after(300, self.schedule_news_update)
         self.root.mainloop()
 
 
