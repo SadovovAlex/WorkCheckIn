@@ -276,6 +276,18 @@ def auto_close_forgotten_shifts():
     now = datetime.now()
     changed = False
 
+    # Восстанавливаем недостающие checkin-времена из статусов "on"
+    for emp_id, data in EMPLOYEE_STATUS.items():
+        if data.get("status") == "on" and emp_id not in EMPLOYEE_CHECKIN_TIME:
+            t = data.get("time")
+            d = data.get("date") or now.strftime("%Y-%m-%d")
+            if t:
+                try:
+                    dt = datetime.fromisoformat(f"{d}T{t}")
+                    EMPLOYEE_CHECKIN_TIME[emp_id] = dt
+                except Exception:
+                    pass
+
     for emp_id in list(EMPLOYEE_CHECKIN_TIME.keys()):
         checkin_dt = EMPLOYEE_CHECKIN_TIME[emp_id]
         delta = now - checkin_dt

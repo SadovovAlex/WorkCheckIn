@@ -73,6 +73,9 @@ class TouchTerminalApp:
         self.update_time()
         self.update_employee_times()
 
+        self.check_forgotten_shifts()
+        self.schedule_shift_auto_close()
+
         # ✅ Периодическое обновление погоды
         self.update_weather()                        # первый вызов сразу
         self.schedule_weather_update()               # ← повтор каждые 15 минут
@@ -142,13 +145,10 @@ class TouchTerminalApp:
         try:
             cap = cv2.VideoCapture(preferred, cv2.CAP_DSHOW)
             if cap.isOpened():
-                ok, _ = cap.read()
                 cap.release()
-                if ok:
-                    print(f"✅ camera_id={preferred} рабочий — сканирование пропущено")
-                    return
-            else:
-                cap.release()
+                print(f"✅ camera_id={preferred} рабочий — сканирование пропущено")
+                return
+            cap.release()
         except Exception as e:
             print(f"⚠️ Быстрая проверка camera_id={preferred} не удалась: {e}")
 
@@ -223,6 +223,38 @@ class TouchTerminalApp:
             print(f"❌ Ошибка открытия диалога: {e}")
 
     # ---------- ПРОЧЕЕ ----------
+    def check_forgotten_shifts(self):
+        """Закрывает смены, где сотрудник забыл нажать 'УШЁЛ',
+        и обновляет затронутые карточки в UI."""
+        try:
+            from src.config import auto_close_forgotten_shifts
+            changed = auto_close_forgotten_shifts()
+            if changed and hasattr(self, 'main_ui'):
+                # auto_close_forgotten_shifts меняет только те emp_id,
+                # что были в статусе "on" и превысили лимит.
+                # Перерисуем все карточки — дёшево и надёжно.
+                for frame in self.main_ui.employee_frames:
+                    if hasattr(frame, 'emp_data'):
+                        self.main_ui.update_employee_status(frame.emp_data["id"])
+        except Exception as e:
+            print(f"⚠️ Ошибка проверки забытых смен: {e}")
+
+
+    def schedule_shift_auto_close(self):
+        """Проверка каждые 5 минут."""
+        INTERVAL_MS = 5 * 60 * 1000
+
+        def _tick():
+            try:
+                self.check_forgotten_shifts()
+            finally:
+                try:
+                    self.root.after(INTERVAL_MS, _tick)
+                except Exception:
+                    pass
+
+        self.root.after(INTERVAL_MS, _tick)
+
     def update_weather(self):
         if not (hasattr(self, 'main_ui') and hasattr(self.main_ui, 'update_weather')):
             return
