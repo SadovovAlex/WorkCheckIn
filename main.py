@@ -475,6 +475,38 @@ class TouchTerminalApp:
         threading.Thread(target=_load, daemon=True).start()
 
 
+    def schedule_parts_update(self):
+        """Список «ПРОИЗВОДСТВО»: загружаем из системы и обновляем по расписанию."""
+        from src.parts_api import refresh_parts, parts_settings, synced_at as parts_synced
+
+        def _apply(parts, source, msg):
+            try:
+                stamp = parts_synced() if source and source != "settings" else None
+                self.main_ui.update_parts(parts, source, stamp)
+            except Exception as e:
+                print(f"⚠️ Не удалось обновить список производства: {e}")
+
+        def _do():
+            def _worker():
+                try:
+                    parts, source, msg = refresh_parts()
+                    print(f"📦 Список производства: {source} — {msg}")
+                    self.root.after(0, lambda: _apply(parts, source, msg))
+                except Exception as e:
+                    print(f"⚠️ Список производства: {e}")
+            try:
+                import threading
+                threading.Thread(target=_worker, daemon=True).start()
+            except Exception as e:
+                print(f"⚠️ Список производства: {e}")
+            minutes = parts_settings()["interval_min"]
+            try:
+                self.root.after(minutes * 60000, _do)
+            except Exception:
+                pass
+
+        self.root.after(500, _do)
+
     def schedule_news_update(self):
         NEWS_UPDATE_INTERVAL_MS = 30 * 60 * 1000
 
@@ -625,6 +657,7 @@ class TouchTerminalApp:
         self.root.after(100, self.update_weather)
         self.root.after(200, self.schedule_weather_update)
         self.root.after(300, self.schedule_news_update)
+        self.root.after(400, self.schedule_parts_update)
         self.root.mainloop()
 
 

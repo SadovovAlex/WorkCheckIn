@@ -454,6 +454,82 @@ class SettingsDialog:
         )
         api_hint.pack(pady=(5, 0))
 
+        # ============================================================
+        # Секция: Список «ПРОИЗВОДСТВО» из системы
+        # ============================================================
+        row += 1
+        self.create_section(parent, "📦 СПИСОК ПРОИЗВОДСТВА (СИСТЕМА)", row + 1)
+        row += 2
+
+        # Включить чтение списка из системы
+        self.create_checkbox(
+            parent, row,
+            "📦 Получать список «ПРОИЗВОДСТВО» из системы",
+            "parts_enabled"
+        )
+        row += 1
+
+        # URL списка (пусто = URL среза + /parts)
+        self.create_setting(
+            parent, row,
+            "🔗 URL списка (parts):",
+            "parts_url"
+        )
+        row += 1
+
+        # Интервал обновления
+        self.create_setting(
+            parent, row,
+            "🔄 Обновлять каждые (мин):",
+            "parts_refresh_minutes"
+        )
+        row += 1
+
+        parts_frame = tk.Frame(parent, bg='#1a1a3e')
+        parts_frame.grid(row=row, column=0, columnspan=2, sticky='ew', pady=10, padx=10)
+
+        parts_btn = tk.Button(
+            parts_frame,
+            text="📦 ЗАГРУЗИТЬ СПИСОК СЕЙЧАС",
+            command=self.load_parts_now,
+            font=("Arial", 14, "bold"),
+            bg='#00897B',
+            fg='white',
+            width=30,
+            height=1,
+            relief='flat',
+            cursor='hand2'
+        )
+        parts_btn.pack()
+
+        def on_parts_btn_enter(e):
+            parts_btn.config(bg='#26a69a')
+
+        def on_parts_btn_leave(e):
+            parts_btn.config(bg='#00897B')
+
+        parts_btn.bind('<Enter>', on_parts_btn_enter)
+        parts_btn.bind('<Leave>', on_parts_btn_leave)
+
+        parts_hint = tk.Label(
+            parts_frame,
+            text="(URL пуст = адрес среза + /parts, ключ тот же. Сначала «СОХРАНИТЬ»)",
+            font=("Arial", 11),
+            bg='#1a1a3e',
+            fg='#8888aa'
+        )
+        parts_hint.pack(pady=(5, 0))
+
+    def load_parts_now(self):
+        """Ручная загрузка списка «ПРОИЗВОДСТВО» из системы"""
+        from src.parts_api import fetch_parts
+        self.show_notification("⏳ Загрузка списка из системы...")
+        ok, parts, msg = fetch_parts()
+        if ok:
+            self.show_notification(f"✅ Список обновлён: {len(parts)} записей")
+        else:
+            self.show_notification(f"❌ {msg[:90]}", is_error=True)
+
     def send_snapshot_now(self):
         """Ручная отправка среза состояния в API"""
         from src.api_reporter import send_snapshot, build_snapshot
@@ -655,7 +731,7 @@ class SettingsDialog:
             # Собираем данные
             for key, var in self.entries.items():
                 value = var.get()
-                if key == "idle_timeout" or key == "email_smtp_port":
+                if key in ("idle_timeout", "email_smtp_port", "parts_refresh_minutes"):
                     try:
                         value = int(value)
                     except:

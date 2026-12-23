@@ -15,6 +15,7 @@ from src.ui_parts import PartsList
 from src.ui_employee import EmployeeDialog
 from src.ui_settings import SettingsDialog
 from src.logo_animation import Logo3DAnimation
+from src.parts_api import get_parts
 
 # Корень проекта — на уровень выше src (check-in/)
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -49,6 +50,7 @@ class MainUI:
         self.settings = None
         self.employee_widgets = {}
         self.logo_animation = None
+        self.parts_list = None
 
         runtime = _load_runtime_settings()
         self.show_work_time_on_card = bool(runtime.get("show_work_time_on_card", True))
@@ -118,8 +120,12 @@ class MainUI:
         middle_frame.pack(fill='both', expand=True, padx=10, pady=5)
 
         right_width = 350
-        parts_list = PartsList(middle_frame, right_width, self.screen_height)
-        parts_list.create()
+        parts, source, synced_at = get_parts()
+        self.parts_list = PartsList(
+            middle_frame, right_width, self.screen_height,
+            parts=parts, source=source, synced_at=synced_at
+        )
+        self.parts_list.create()
 
         left_frame = tk.Frame(middle_frame, bg='#0a0a1a')
         left_frame.pack(side='left', fill='both', expand=True)
@@ -332,6 +338,12 @@ class MainUI:
             except Exception:
                 pass
 
+    def update_parts(self, parts, source=None, synced_at=None):
+        """Обновить раздел «📦 ПРОИЗВОДСТВО» (список из системы Русмаш)"""
+        if self.parts_list is None:
+            return
+        self.parts_list.set_parts(parts, source, synced_at)
+
     def create_exit_button(self):
         """Создание кнопки выхода"""
         exit_frame = tk.Frame(self.root, bg='#0a0a1a')
@@ -427,6 +439,16 @@ class MainUI:
 
         if flag_changed:
             self.create()
+
+        # Список производства: настройки могли измениться — обновляем панель
+        try:
+            from src.parts_api import refresh_async, synced_at as parts_synced
+            def _apply(parts, source, msg):
+                self.update_parts(parts, source,
+                                  parts_synced() if source and source != "settings" else None)
+            refresh_async(_apply)
+        except Exception as e:
+            print(f"⚠️ Список производства: {e}")
 
         self.dialog_manager.show_notification("✅ Настройки успешно обновлены!")
 

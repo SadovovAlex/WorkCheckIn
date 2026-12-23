@@ -54,3 +54,5 @@ desktop.ini
 .ipynb_checkpoints/
 cache/*
 api_pending.json
+parts_cache.json
+parts_cache.json.tmp

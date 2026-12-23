@@ -54,7 +54,10 @@
     "api_enabled": true,
     "api_url": "http://ваш-сервер/api/checkin",
     "api_key": "СЮДА_ВСТАВИТЬ_КЛЮЧ_ИЗ_МЕНЮ_CHECKIN",
-    "terminal_name": "Терминал 1"
+    "terminal_name": "Терминал 1",
+    "parts_enabled": true,
+    "parts_url": "http://ваш-сервер/api/checkin/parts",
+    "parts_refresh_minutes": 10
   },
 
   "admin_password": "123"

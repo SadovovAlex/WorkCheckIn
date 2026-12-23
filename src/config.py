@@ -71,6 +71,9 @@ DEFAULT_APP_SETTINGS = {
     "api_url": "http://127.0.0.1:8080/api/checkin",
     "api_key": "",
     "terminal_name": "Терминал 1",
+    "parts_enabled": True,
+    "parts_url": "",
+    "parts_refresh_minutes": 10,
 }
 
 
