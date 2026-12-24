@@ -6,7 +6,7 @@ from src.parts_api import normalize_parts
 
 SOURCE_LABEL = {
     "api": "список из системы Русмаш",
-    "cache": "список из кэса системы",
+    "cache": "список из кэша системы",
     "settings": "список из settings.json",
 }
 
@@ -85,7 +85,7 @@ class PartsList:
         return self.container
 
     def set_parts(self, parts, source=None, synced_at=None):
-        """Обновить список (новый список из API/кэса/settings)"""
+        """Обновить список (новый список из API/кэша/settings)"""
         new_parts = normalize_parts(parts)
         changed = new_parts != self.parts
         self.parts = new_parts
